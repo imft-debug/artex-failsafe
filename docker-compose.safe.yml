@@ -34,8 +34,9 @@ services:
     ports:
       # Console and API. Localhost only by default.
       - "127.0.0.1:8787:8787"
-      # The recording proxy is intentionally not published. Uncomment only
-      # if you need it on the host and understand that it records traffic.
+      # The recording proxy is intentionally not published and listens on the
+      # container's loopback only. To use it from the host, change the image
+      # CMD to "-proxy :8788" and uncomment the line below; it records traffic.
       # - "127.0.0.1:8788:8788"
     volumes:
       - artex_data:/app/data

@@ -68,6 +68,18 @@ func loadOrCreateJWTKey(keyDir, dataDir string) ([]byte, error) {
 	if data, err := os.ReadFile(path); err == nil && len(strings.TrimSpace(string(data))) >= 32 {
 		return []byte(strings.TrimSpace(string(data))), nil
 	}
+	buf, err := newJWTKey()
+	if err != nil {
+		return nil, err
+	}
+	if err := os.WriteFile(path, buf, 0600); err != nil {
+		return nil, fmt.Errorf("write jwt key: %w", err)
+	}
+	log.Printf("[auth] 新 JWT key 已写入 %s", path)
+	return buf, nil
+}
+
+func newJWTKey() ([]byte, error) {
 	buf := make([]byte, 32)
 	for i := range buf {
 		n, err := rand.Int(rand.Reader, big.NewInt(int64(len(keyChars))))
@@ -76,11 +88,43 @@ func loadOrCreateJWTKey(keyDir, dataDir string) ([]byte, error) {
 		}
 		buf[i] = keyChars[n.Int64()]
 	}
-	if err := os.WriteFile(path, buf, 0600); err != nil {
-		return nil, fmt.Errorf("write jwt key: %w", err)
-	}
-	log.Printf("[auth] 新 JWT key 已写入 %s", path)
 	return buf, nil
+}
+
+// currentJWTKey returns the active signing key.
+func (s *Server) currentJWTKey() []byte {
+	s.jwtMu.RLock()
+	defer s.jwtMu.RUnlock()
+	return s.jwtKey
+}
+
+// rotateJWTKey replaces the signing key (in memory and on disk), which revokes
+// every token issued so far. Used after a password change.
+func (s *Server) rotateJWTKey() ([]byte, error) {
+	key, err := newJWTKey()
+	if err != nil {
+		return nil, err
+	}
+	if s.jwtKeyPath != "" {
+		// The Docker image symlinks jwt.key into the persisted key volume; write
+		// through the link instead of replacing it with a non-persisted file.
+		target := s.jwtKeyPath
+		if resolved, err := filepath.EvalSymlinks(target); err == nil {
+			target = resolved
+		}
+		tmp := target + ".tmp"
+		if err := os.WriteFile(tmp, key, 0o600); err != nil {
+			return nil, fmt.Errorf("write jwt key: %w", err)
+		}
+		if err := os.Rename(tmp, target); err != nil {
+			_ = os.Remove(tmp)
+			return nil, fmt.Errorf("write jwt key: %w", err)
+		}
+	}
+	s.jwtMu.Lock()
+	s.jwtKey = key
+	s.jwtMu.Unlock()
+	return key, nil
 }
 
 // signJWT issues a 7-day HS256 token for user ARTEX.
@@ -103,16 +147,21 @@ func verifyJWT(tokenStr string, key []byte) bool {
 	return err == nil && t.Valid
 }
 
-// extractToken reads the JWT from Authorization: Bearer header,
-// artex_token cookie, or ?token= query param (for SSE connections).
+// extractToken reads the JWT from the Authorization: Bearer header, or from the
+// ?token= query param on GET/HEAD only (EventSource cannot set headers).
+//
+// The artex_token cookie is deliberately NOT accepted: browsers attach cookies
+// automatically, so cookie auth let any page on another localhost port forge
+// state-changing requests (CSRF → custom tool → code execution). A bearer header
+// or explicit query param is never sent by the browser on its own.
 func extractToken(r *http.Request) string {
 	if h := r.Header.Get("Authorization"); strings.HasPrefix(h, "Bearer ") {
 		return strings.TrimPrefix(h, "Bearer ")
 	}
-	if c, err := r.Cookie("artex_token"); err == nil && c.Value != "" {
-		return c.Value
+	if r.Method == http.MethodGet || r.Method == http.MethodHead {
+		return r.URL.Query().Get("token")
 	}
-	return r.URL.Query().Get("token")
+	return ""
 }
 
 // requireAuth wraps h with JWT validation.
@@ -129,7 +178,7 @@ func (s *Server) requireAuth(h http.Handler) http.Handler {
 			writeErr(w, 401, "未授权")
 			return
 		}
-		if !verifyJWT(tok, s.jwtKey) {
+		if !verifyJWT(tok, s.currentJWTKey()) {
 			writeErr(w, 401, "token 无效或已过期")
 			return
 		}
@@ -197,7 +246,7 @@ func (s *Server) authInit(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 403, "密码已设置")
 		return
 	}
-	tok, err := signJWT(s.jwtKey)
+	tok, err := signJWT(s.currentJWTKey())
 	if err != nil {
 		writeErr(w, 500, "token 生成失败")
 		return
@@ -213,8 +262,13 @@ func (s *Server) authChangePassword(w http.ResponseWriter, r *http.Request) {
 	if pg == nil {
 		return
 	}
-	if !verifyJWT(extractToken(r), s.jwtKey) {
+	if !verifyJWT(extractToken(r), s.currentJWTKey()) {
 		writeErr(w, 401, "未授权")
+		return
+	}
+	client := clientKey(r)
+	if authLimiter.blocked(client) {
+		writeErr(w, 429, "尝试次数过多，请 15 分钟后再试")
 		return
 	}
 	var req struct {
@@ -243,9 +297,11 @@ func (s *Server) authChangePassword(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := bcrypt.CompareHashAndPassword([]byte(hash), []byte(req.OldPassword)); err != nil {
+		authLimiter.fail(client)
 		writeErr(w, 401, "当前密码错误")
 		return
 	}
+	authLimiter.reset(client)
 	newHash, err := bcrypt.GenerateFromPassword([]byte(req.NewPassword), bcrypt.DefaultCost)
 	if err != nil {
 		writeErr(w, 500, "密码加密失败")
@@ -255,7 +311,20 @@ func (s *Server) authChangePassword(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, "保存失败: "+err.Error())
 		return
 	}
-	writeJSON(w, 200, map[string]any{"ok": true})
+	// Revoke every existing session: a token stolen before the change must not
+	// keep working for the rest of its 7-day lifetime. The caller gets a fresh one.
+	key, err := s.rotateJWTKey()
+	if err != nil {
+		log.Printf("[auth] 密码已修改，但轮换 JWT key 失败（旧 token 仍有效）: %v", err)
+		writeJSON(w, 200, map[string]any{"ok": true})
+		return
+	}
+	tok, err := signJWT(key)
+	if err != nil {
+		writeJSON(w, 200, map[string]any{"ok": true})
+		return
+	}
+	writeJSON(w, 200, map[string]any{"ok": true, "token": tok})
 }
 
 // POST /api/auth/login — validates username/password and returns a JWT.
@@ -272,7 +341,13 @@ func (s *Server) authLogin(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "请求格式错误")
 		return
 	}
+	client := clientKey(r)
+	if authLimiter.blocked(client) {
+		writeErr(w, 429, "尝试次数过多，请 15 分钟后再试")
+		return
+	}
 	if req.Username != "ARTEX" {
+		authLimiter.fail(client)
 		writeErr(w, 401, "用户名或密码错误")
 		return
 	}
@@ -286,10 +361,12 @@ func (s *Server) authLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := bcrypt.CompareHashAndPassword([]byte(hash), []byte(req.Password)); err != nil {
+		authLimiter.fail(client)
 		writeErr(w, 401, "用户名或密码错误")
 		return
 	}
-	tok, err := signJWT(s.jwtKey)
+	authLimiter.reset(client)
+	tok, err := signJWT(s.currentJWTKey())
 	if err != nil {
 		writeErr(w, 500, "token 生成失败")
 		return

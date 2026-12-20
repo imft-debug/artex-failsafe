@@ -48,6 +48,32 @@ scope, rules of engagement, and applicable law.
 - **Limit egress.** The agent needs network access to the targets you
   authorize. Egress filtering is recommended for production use.
 
+## Console hardening (FailSafe changes to upstream code)
+
+- **No cookie auth on the API.** The API only accepts `Authorization: Bearer`.
+  `?token=` is accepted on `GET`/`HEAD` only, for EventSource streams. This
+  closes a CSRF path where any page on another `localhost` port could create a
+  custom tool and run code.
+- **No wildcard CORS.** Cross-origin responses are only allowed for the
+  console's own origin or origins listed in `ARTEX_CORS_ORIGINS`. Cross-origin
+  `POST`/`PUT`/`PATCH`/`DELETE` from any other origin get `403`.
+- **DNS-rebinding guard.** Requests whose `Host` is a DNS name other than
+  `localhost` are rejected with `421`. Behind a reverse proxy on a domain, set
+  `ARTEX_ALLOWED_HOSTS=console.example.com`. IP literals always work.
+- **Password-guess throttling.** 10 failed login or change-password attempts
+  per client IP per 15 minutes, then `429`.
+- **Sessions revoked on password change.** The JWT signing key is rotated, so
+  every older token stops working.
+- **Secrets removed from child environments.** `ARTEX_PG_DSN`,
+  `ANTHROPIC_API_KEY`, `OPENAI_API_KEY` and `ARTEX_LLM_PROXY` are unset after
+  startup, so agent shells and tools don't inherit them. This is partial: the
+  agent runs as root and can still read `/proc/1/environ`. Prefer entering LLM
+  keys in the console.
+- **Recording proxy on loopback.** The image binds it to `127.0.0.1:8788`.
+
+The first-run `/api/auth/init` is still unauthenticated. Set the admin password
+immediately after the first start.
+
 ## Supply chain
 
 - Base images are pinned by digest in `Dockerfile.safe`.

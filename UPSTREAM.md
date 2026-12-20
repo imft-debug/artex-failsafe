@@ -60,6 +60,12 @@ changes below. The web UI source is unchanged.
    `@latest` download, and Chromium startup failures as root. The MCP is still
    seeded disabled and remains an admin-enabled feature.
 
+8. **Console hardening** — `server/security.go` (new), `server/auth.go`,
+   `server/server.go`, `cmd/artex/main.go`, and the web change-password dialog:
+   bearer-only API auth, origin-checked CORS, a Host-header guard, login
+   throttling, JWT key rotation on password change, and scrubbing startup
+   secrets from the environment. See `SECURITY.md`.
+
 No other application logic was changed.
 
 ## The incident this fork responds to

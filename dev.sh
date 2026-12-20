@@ -11,6 +11,8 @@ cleanup() { kill 0 2>/dev/null || true; }
 trap cleanup EXIT INT TERM
 
 # 后端（普通 go run，不内嵌前端）；并发 work agent 数在「系统设置」里配置。
+# next dev 在 :5173，SSE 直连 :8787，属于跨域；只放行这两个开发来源。
+export ARTEX_CORS_ORIGINS="${ARTEX_CORS_ORIGINS:-http://localhost:5173,http://127.0.0.1:5173}"
 go run ./cmd/artex -addr :8787 -proxy 127.0.0.1:8788 &
 
 # 前端热更新（Vite/Next dev server，/api 反代到 :8787）。

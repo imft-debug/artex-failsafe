@@ -44,7 +44,9 @@ chmod 600 .env.safe
 docker compose --env-file .env.safe -f docker-compose.safe.yml up -d --build
 ```
 
-Open <http://127.0.0.1:8787> and complete the first-run setup. If you left the
+Open <http://127.0.0.1:8787> and complete the first-run setup right away (the
+setup endpoint is unauthenticated until a password is set). If you reach the
+console through a domain name, add it to `ARTEX_ALLOWED_HOSTS` in `.env.safe`. If you left the
 LLM key blank, configure a provider in the console before starting a scan.
 
 Check status and logs:
@@ -78,6 +80,11 @@ docker compose --env-file .env.safe -f docker-compose.safe.yml down -v
 | Browser MCP launcher | `npx @playwright/mcp` | pinned `playwright-mcp` |
 | Capabilities | default Docker set | default Docker set + `no-new-privileges` |
 | Self-update | points at upstream | points at this fork; one-click update disabled |
+| API auth | bearer, cookie, or `?token=` | bearer; `?token=` on GET only (no cookie, CSRF fix) |
+| CORS | `Access-Control-Allow-Origin: *` | own origin + `ARTEX_CORS_ORIGINS` only |
+| Host header | any | DNS names limited to localhost + `ARTEX_ALLOWED_HOSTS` |
+| Login | unlimited attempts | 10 failures / 15 min per IP |
+| Password change | old tokens stay valid | all sessions revoked |
 | Base images | floating tags | pinned by digest |
 
 The API, UI, skills, browser MCP, and browser-driven recon are unchanged.

@@ -113,9 +113,13 @@ func run() int {
 	}
 	log.Printf("[config] skill 目录: %s", skillDir)
 	srv := server.New(ctx, mgr, skillDir, *dataDir, config.BaseDir())
+	// The DB DSN and env LLM keys have been consumed; drop them so agent shells,
+	// custom tools and MCP children don't inherit them.
+	server.ScrubSecretEnv()
 	httpSrv := &http.Server{
-		Addr:              *addr,
-		Handler:           srv.Handler(),
+		Addr: *addr,
+		// HostGuard blocks DNS-rebinding requests (see server/security.go).
+		Handler:           server.HostGuard(srv.Handler()),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 

@@ -12,3 +12,7 @@ web/out/
 web/.next/
 server/webui/dist/
 .DS_Store
+# JWT signing key generated at runtime; never commit
+/jwt.key
+/jwt.key.tmp
+config.json

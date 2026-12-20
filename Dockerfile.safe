@@ -105,4 +105,6 @@ HEALTHCHECK --interval=30s --timeout=5s --start-period=30s --retries=3 \
   CMD curl -fsS http://127.0.0.1:8787/api/health || exit 1
 
 ENTRYPOINT ["/app/start.sh"]
-CMD ["-addr", ":8787", "-proxy", ":8788"]
+# The recording proxy is only used by the agent and browser inside this
+# container, so bind it to loopback instead of every interface.
+CMD ["-addr", ":8787", "-proxy", "127.0.0.1:8788"]

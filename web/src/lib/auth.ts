@@ -19,8 +19,9 @@ export const auth = {
 
   setToken(token: string): void {
     localStorage.setItem(TOKEN_KEY, token);
-    // 同步写 cookie，供 Next.js middleware 服务端读取
-    document.cookie = `${TOKEN_KEY}=${encodeURIComponent(token)}; path=/; max-age=${COOKIE_MAX_AGE}; SameSite=Lax`;
+    // 同步写 cookie，仅供 Next.js middleware 做页面跳转判断。后端 API 不接受该
+    // cookie 作为凭据（防 CSRF），只认 Authorization: Bearer。
+    document.cookie = `${TOKEN_KEY}=${encodeURIComponent(token)}; path=/; max-age=${COOKIE_MAX_AGE}; SameSite=Strict`;
   },
 
   clearToken(): void {
